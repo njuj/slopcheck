@@ -62,7 +62,8 @@ def _kind(path: Path) -> str:
         st = os.lstat(path)
     except OSError as e:
         return f"could not read: {e.strerror or e}"
-    if stat.S_ISLNK(st.st_mode) or getattr(st, "st_reparse_tag", 0) == stat.IO_REPARSE_TAG_MOUNT_POINT:
+    junction = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", None)    # Windows only
+    if stat.S_ISLNK(st.st_mode) or junction and getattr(st, "st_reparse_tag", 0) == junction:
         return "link, not followed"
     if stat.S_ISDIR(st.st_mode):
         return "dir"

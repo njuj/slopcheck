@@ -105,11 +105,13 @@ class ParserTest(Project):
                     (self.root / name).unlink()
 
     def test_deep_nesting_is_read_or_reported(self):
-        depth = 1200    # json reads this; a recursive walk of it ran out of stack
-        text = ('{"lockfileVersion": 1, "dependencies": ' +
-                "".join('{"p%d": {"version": "1.0.0", "dependencies": ' % i for i in range(depth)) +
-                "{}" + "}}" * depth + "}")
-        self.assertEqual(len(parse_package_lock(text, "package-lock.json")), depth)
+        def lockfile(depth):
+            return ('{"lockfileVersion": 1, "dependencies": ' +
+                    "".join('{"p%d": {"version": "1.0.0", "dependencies": ' % i for i in range(depth)) +
+                    "{}" + "}}" * depth + "}")
+        # as deep as this Python's json reads, up to 1,200 levels (a recursive walk of 1,200 ran out of stack)
+        depth = next(d for d in range(1200, 0, -100) if self._parses(lockfile(d)))
+        self.assertEqual(len(parse_package_lock(lockfile(depth), "package-lock.json")), depth)
         self.write("pyproject.toml", "[project]\ndependencies = " + "[" * 5000 + "]" * 5000 + "\n")
         report = scan(self.root, online=False)
         self.assertEqual([(f.title, f.detail) for f in report.findings],
@@ -120,6 +122,14 @@ class ParserTest(Project):
         (self.root / "yarn.lock").write_bytes(b'lodash@^4.17.0:\r\n  version "4.17.15"\r\n')
         self.assertEqual([(d.name, d.version, d.line) for d in scan(self.root, online=False).locked],
                          [("lodash", "4.17.15", 1)])
+
+    @staticmethod
+    def _parses(text):
+        try:
+            json.loads(text)
+            return True
+        except RecursionError:
+            return False
 
     def test_oversized_lockfile_is_reported_not_read(self):
         self.write("package-lock.json", '{"packages": {}, "pad": "' + "x" * 1_100_000 + '"}')

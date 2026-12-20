@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import time
 from dataclasses import asdict
@@ -18,6 +19,14 @@ COLORS = {"critical": "1;31", "high": "31", "medium": "33", "low": "36"}
 UNICODE = {"critical": "✖", "high": "✖", "medium": "⚠", "low": "•", "sep": "·", "fix": "└", "arrow": "→"}
 ASCII = {"critical": "X", "high": "x", "medium": "!", "low": "-", "sep": "|", "fix": "`-", "arrow": "->"}
 SECTIONS = (("dependency", "DEPENDENCIES"), ("secret", "SECRETS"), ("code", "CODE"), ("config", "CONFIG"))
+SCHEMA_VERSION = 2
+# Control characters, and the format characters that reorder or hide text (bidi overrides, zero-width marks):
+# file names, code lines and advisory summaries are not ours, and must not drive the terminal.
+_UNPRINTABLE = re.compile(r"[\x00-\x1f\x7f-\x9f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]")
+
+
+def clean(text: str) -> str:
+    return _UNPRINTABLE.sub(lambda m: m.group().encode("unicode_escape").decode(), text)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -61,19 +70,26 @@ def render(report: Report, elapsed: float, color: bool, g: dict) -> str:
         if not items:
             continue
         lines.append(paint(f" {heading}", "1"))
-        width = max(len(f"{f.file}:{f.line}") for f in items)
+        width = max(len(f"{clean(f.file)}:{f.line}") for f in items)
         for f in items:
             badge = paint(f"{g[f.severity]} {f.severity.upper():<8}", COLORS[f.severity])
-            where = paint(f"{f.file}:{f.line}".ljust(width), "2")
-            subject = paint(f.subject, "1") + "  " if f.subject else ""
-            lines.append(f"  {badge} {where}  {subject}{f.title}")
+            where = paint(f"{clean(f.file)}:{f.line}".ljust(width), "2")
+            subject = paint(clean(f.subject), "1") + "  " if f.subject else ""
+            lines.append(f"  {badge} {where}  {subject}{clean(f.title)}")
             if f.detail:
-                lines.append(paint(f"  {' ' * 10} {' ' * width}  {f.detail}", "2"))
+                lines.append(paint(f"  {' ' * 10} {' ' * width}  {clean(f.detail)}", "2"))
             if f.fix:
-                lines.append(f"  {' ' * 10} {' ' * width}  " + paint(f"{g['fix']} fix: {f.fix}", "32"))
+                lines.append(f"  {' ' * 10} {' ' * width}  " + paint(f"{g['fix']} fix: {clean(f.fix)}", "32"))
+        lines.append("")
+    if report.skipped:
+        lines.append(paint(" NOT SCANNED", "1"))
+        lines += [f"  {clean(file)}  " + paint(reason, "2") for file, reason in report.skipped[:10]]
+        if len(report.skipped) > 10:
+            lines.append(paint(f"  {g['sep']} and {len(report.skipped) - 10} more (all of them in --json)", "2"))
         lines.append("")
     if not report.findings:
-        lines.append(paint(" nothing found: no hallucinated packages, no leaked secrets, no classic slips", "32"))
+        lines.append(paint(" nothing found: no hallucinated packages, no leaked secrets, no classic slips"
+                           + ("" if report.complete else ", in the files that were read"), "32"))
     else:
         counts = [paint(f"{sum(f.severity == s for f in report.findings)} {s}", COLORS[s]) for s in reversed(SEVERITIES)]
         lines.append(" " + paint(sep, "2").join(counts))
@@ -90,7 +106,9 @@ def main(argv: list[str] | None = None) -> int:
     elapsed = time.perf_counter() - started
 
     if args.json:
-        print(json.dumps({"version": __version__, "root": report.root, "online": report.online,
+        print(json.dumps({"version": __version__, "schema_version": SCHEMA_VERSION, "root": report.root,
+                          "online": report.online, "complete": report.complete,
+                          "skipped": [{"file": file, "reason": reason} for file, reason in report.skipped],
                           "dependencies": [asdict(d) for d in report.dependencies],
                           "locked": [asdict(d) for d in report.locked],
                           "findings": [asdict(f) for f in report.findings]}, indent=2))

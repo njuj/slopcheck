@@ -229,8 +229,10 @@ class ProjectTest(unittest.TestCase):
     def test_registry_results_flow_into_report(self):
         self.write("requirements.txt", "requests\nreqeusts\nflask-auth-magic\n")
         stub = mock.Mock()
+        # scan() judges age by the real clock, not NOW
+        two_days_ago = datetime.now(timezone.utc) - timedelta(days=2)
         stub.lookup_all.return_value = {("pypi", "reqeusts"): PackageInfo(exists=False),
-                                        ("pypi", "flask-auth-magic"): PackageInfo(True, NOW - timedelta(days=2), 1)}
+                                        ("pypi", "flask-auth-magic"): PackageInfo(True, two_days_ago, 1)}
         no_advisories = mock.Mock(query=mock.Mock(return_value={}), details=mock.Mock(return_value={}))
         report = scan(self.root, online=True, registry=stub, osv_client=no_advisories)
         looked_up = [d.name for d in stub.lookup_all.call_args.args[0]]

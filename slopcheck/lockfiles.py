@@ -6,6 +6,7 @@ are what the known-malware and known-vulnerability checks run on.
 
 from __future__ import annotations
 
+import bisect
 import json
 import re
 import tomllib
@@ -21,20 +22,56 @@ def is_lockfile(path: Path) -> bool:
     return path.name in LOCKFILES
 
 
-class _Lines:
-    """Line numbers for `name` + `version` pairs, found once and cached."""
+class Lines:
+    """Line numbers for `name` + `version` pairs. Entries come in file order, so each search starts where the
+    previous one ended and only goes back to the top of the file when that finds nothing."""
 
     def __init__(self, text: str):
         self.text = text
+        self.newlines = [m.start() for m in re.finditer("\n", text)]
+        self.pos = 0
+
+    def at(self, pos: int) -> int:
+        return bisect.bisect_left(self.newlines, pos) + 1
 
     def of(self, *needles: str) -> int:
-        pos = 0
-        for needle in needles:
-            i = self.text.find(needle, pos)
-            if i < 0:
+        for start in (self.pos, 0):
+            pos = start
+            for needle in needles:
+                i = self.text.find(needle, pos)
+                if i < 0:
+                    break
+                pos = i
+            else:
                 break
-            pos = i
-        return self.text.count("\n", 0, pos) + 1
+        self.pos = pos
+        return self.at(pos)
+
+    def word(self, name: str) -> int:
+        """Line of `name` standing alone, not inside a longer name; 1 when it is not in the text."""
+        def part_of_name(c: str) -> bool:     # what `[\w.-]` matches
+            return c.isalnum() or c in "_.-"
+
+        for start in (self.pos, 0):
+            i = self.text.find(name, start)
+            while i >= 0 and (i and part_of_name(self.text[i - 1]) or
+                              part_of_name(self.text[i + len(name):i + len(name) + 1] or " ")):
+                i = self.text.find(name, i + 1)
+            if i >= 0:
+                self.pos = i
+                return self.at(i)
+        return 1
+
+
+def _object(text: str) -> dict:
+    doc = json.loads(text)
+    if not isinstance(doc, dict):
+        raise ValueError("not a JSON object")
+    return doc
+
+
+def _table(value) -> dict:
+    return value if isinstance(value, dict) else {}
 
 
 def _dep(name, ecosystem, file, line, version, from_registry=True):
@@ -42,7 +79,7 @@ def _dep(name, ecosystem, file, line, version, from_registry=True):
 
 
 def parse_package_lock(text: str, file: str) -> list[Dependency]:
-    doc, lines, out = json.loads(text), _Lines(text), []
+    doc, lines, out = _object(text), Lines(text), []
     packages = doc.get("packages")
     if isinstance(packages, dict):                            # lockfileVersion 2 and 3
         for key, meta in packages.items():
@@ -52,31 +89,37 @@ def parse_package_lock(text: str, file: str) -> list[Dependency]:
             version = meta.get("version")
             resolved = str(meta.get("resolved") or "")
             registry = not resolved or resolved.startswith("https://registry.") or "/-/" in resolved
-            if version:
+            if version and isinstance(name, str) and isinstance(version, str):
                 out.append(_dep(name, "npm", file, lines.of(f'"{key}"'), version, registry))
         return out
 
-    def walk(deps):                                          # lockfileVersion 1: nested "dependencies"
-        for name, meta in (deps or {}).items():
+    # lockfileVersion 1: nested "dependencies", walked with a stack because the nesting is the file's to choose
+    stack = [iter(_table(doc.get("dependencies")).items())]
+    while stack:
+        for name, meta in stack[-1]:
             if isinstance(meta, dict) and meta.get("version"):
                 version = str(meta["version"])
                 registry = not version.startswith(("file:", "git", "http", "github:", "link:"))
                 out.append(_dep(name, "npm", file, lines.of(f'"{name}"', f'"{version}"'), version, registry))
-                walk(meta.get("dependencies"))
-    walk(doc.get("dependencies"))
+                stack.append(iter(_table(meta.get("dependencies")).items()))
+                break
+        else:
+            stack.pop()
     return out
 
 
-_YARN_ENTRY = re.compile(r'^"?((?:@[^@/\s"]+/)?[^@\s",]+)@[^\n]*:\n(?:[ \t]+[^\n]*\n)*?[ \t]+version:?\s+"?([^"\s]+)"?',
+# One way to match each indented line: `[ \t]+[^\n]*` could split the indent of every line N ways, and an entry
+# without a version line then took exponential time (14 lines: 30 s).
+_YARN_ENTRY = re.compile(r'^"?((?:@[^@/\s"]+/)?[^@\s",]+)@[^\n]*:\n(?:[ \t][^\n]*\n)*?[ \t]+version:?\s+"?([^"\s]+)"?',
                          re.M)
 
 
 def parse_yarn_lock(text: str, file: str) -> list[Dependency]:
-    out = []
+    lines, out = Lines(text), []
     for m in _YARN_ENTRY.finditer(text):
         header = text[m.start():text.find("\n", m.start())]
         registry = not re.search(r"@(?:file:|link:|portal:|workspace:|patch:|git|https?:)", header)
-        out.append(_dep(m.group(1), "npm", file, text.count("\n", 0, m.start()) + 1, m.group(2), registry))
+        out.append(_dep(m.group(1), "npm", file, lines.at(m.start()), m.group(2), registry))
     return out
 
 
@@ -89,20 +132,24 @@ def parse_pnpm_lock(text: str, file: str) -> list[Dependency]:
         return []
     end = re.search(r"^\S", text[start.end():], re.M)
     body_end = start.end() + end.start() if end else len(text)
-    return [_dep(m.group(1), "npm", file, text.count("\n", 0, m.start()) + 1, m.group(2))
+    lines = Lines(text)
+    return [_dep(m.group(1), "npm", file, lines.at(m.start()), m.group(2))
             for m in _PNPM_KEY.finditer(text, start.end(), body_end)]
 
 
 def parse_toml_lock(text: str, file: str) -> list[Dependency]:
     """poetry.lock and uv.lock: a [[package]] table each, with name, version and where it came from."""
-    lines, out = _Lines(text), []
-    for pkg in tomllib.loads(text).get("package", []):
-        name, version = pkg.get("name"), pkg.get("version")
-        if not name or not version:
+    lines, out = Lines(text), []
+    packages = tomllib.loads(text).get("package", [])
+    for pkg in packages if isinstance(packages, list) else []:
+        name, version = (pkg.get("name"), pkg.get("version")) if isinstance(pkg, dict) else (None, None)
+        if not isinstance(name, str) or not isinstance(version, str) or not name or not version:
             continue
         source = pkg.get("source") or {}
         if not source:
             registry = True
+        elif not isinstance(source, dict):
+            registry = False
         elif "type" in source:                                   # poetry: git | directory | file | url | legacy
             registry = source["type"] in ("legacy", "pypi", "supplemental")
         else:                                                    # uv: registry | git | path | editable | virtual | url
@@ -112,10 +159,10 @@ def parse_toml_lock(text: str, file: str) -> list[Dependency]:
 
 
 def parse_pipfile_lock(text: str, file: str) -> list[Dependency]:
-    doc, lines, out = json.loads(text), _Lines(text), []
+    doc, lines, out = _object(text), Lines(text), []
     for section in ("default", "develop"):
-        for name, meta in (doc.get(section) or {}).items():
-            version = str((meta or {}).get("version", ""))
+        for name, meta in _table(doc.get(section)).items():
+            version = str(_table(meta).get("version", ""))
             if version.startswith("=="):
                 out.append(_dep(name, "pypi", file, lines.of(f'"{name}"'), version[2:]))
     return out
@@ -126,5 +173,5 @@ PARSERS = {"package-lock.json": parse_package_lock, "npm-shrinkwrap.json": parse
            "uv.lock": parse_toml_lock, "Pipfile.lock": parse_pipfile_lock}
 
 
-def parse_lockfile(path: Path, display: str) -> list[Dependency]:
-    return PARSERS[path.name](path.read_text(encoding="utf-8", errors="replace"), display)
+def parse_lockfile(path: Path, display: str, text: str) -> list[Dependency]:
+    return PARSERS[path.name](text, display)

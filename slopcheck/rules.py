@@ -1,6 +1,8 @@
 """Line rules for leaked secrets and the security slips AI assistants make most often.
 
 Every rule is a regex over a single line. A line ending in a `slopcheck: ignore` comment is skipped.
+A scanned line can be up to 1 MB long, so no pattern lets an unbounded run follow a prefix that can repeat:
+`.run(` repeated over a 100 kB line took 12 s with `[^)#]*`, and the time grows with the square of the length.
 """
 
 from __future__ import annotations
@@ -29,6 +31,10 @@ class Rule:
 
     def applies_to(self, suffix: str) -> bool:
         return not self.extensions or suffix in self.extensions
+
+    @property
+    def confidence(self) -> str:
+        return "strong" if self.category == "secret" and self.id != "hardcoded-credential" else "heuristic"
 
 
 def _r(rule_id, category, severity, title, pattern, extensions, fix, secret_group=0, flags=0):
@@ -59,13 +65,13 @@ RULES = [
        r"[\"']?\s*[:=]\s*[\"']([^\"'\s]{8,})[\"']", ANY,
        "move it to an environment variable or a secrets manager", secret_group=1),
     # ── python ──────────────────────────────────────────────────────────────
-    _r("flask-debug", "code", "high", "Flask debug mode in code", r"\.run\([^)#]*debug\s*=\s*True", PY,
+    _r("flask-debug", "code", "high", "Flask debug mode in code", r"\.run\([^)#]{0,200}debug\s*=\s*True", PY,
        "the Werkzeug debugger runs arbitrary code for anyone who can reach it; drive it from an env var"),
     _r("django-debug", "code", "medium", "Django DEBUG on", r"^\s*DEBUG\s*=\s*True\b", PY,
        "read it from the environment so production never ships with tracebacks on"),
     _r("hardcoded-secret-key", "code", "high", "hard-coded framework secret key",
-       r"\b(?:SECRET_KEY|secret_key|JWT_SECRET|jwt_secret)\s*=\s*[\"'][^\"']+[\"']", PY + JS,
-       "anyone with this value can forge sessions or tokens; load it from the environment"),
+       r"\b(?:SECRET_KEY|secret_key|JWT_SECRET|jwt_secret)\s*=\s*[\"']([^\"']+)[\"']", PY + JS,
+       "anyone with this value can forge sessions or tokens; load it from the environment", secret_group=1),
     _r("requests-verify-false", "code", "high", "TLS verification turned off", r"\bverify\s*=\s*False\b", PY,
        "fix the certificate chain (or pass a CA bundle) instead of disabling verification"),
     _r("yaml-unsafe-load", "code", "high", "yaml.load without a safe loader",
@@ -73,7 +79,7 @@ RULES = [
        "use yaml.safe_load(): yaml.load can build arbitrary Python objects"),
     _r("pickle-load", "code", "medium", "unpickling data", r"\bpickle\.loads?\(", PY,
        "never unpickle data you did not produce yourself; use JSON"),
-    _r("subprocess-shell", "code", "medium", "shell=True", r"\bsubprocess\.\w+\([^)]*shell\s*=\s*True", PY,
+    _r("subprocess-shell", "code", "medium", "shell=True", r"\bsubprocess\.\w+\([^)]{0,200}shell\s*=\s*True", PY,
        "pass an argument list without shell=True so input cannot inject commands"),
     _r("sql-string-building", "code", "high", "SQL built from strings",
        r"\.execute\(\s*(?:f[\"']|[\"'][^\"']*[\"']\s*(?:%|\+|\.format\())", PY,
@@ -87,7 +93,8 @@ RULES = [
     _r("tls-reject-off", "code", "high", "TLS verification turned off",
        r"(?:NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*[\"']?0|rejectUnauthorized\s*:\s*false)", JS,
        "fix the certificate chain instead of disabling verification"),
-    _r("jwt-alg-none", "code", "critical", "JWT accepts alg 'none'", r"algorithms\s*:\s*\[[^\]]*[\"']none[\"']", JS,
+    _r("jwt-alg-none", "code", "critical", "JWT accepts alg 'none'",
+       r"algorithms\s*:\s*\[[^\]]{0,200}[\"']none[\"']", JS,
        "allow only the algorithm you sign with, e.g. ['HS256']"),
     _r("jwt-decode-unverified", "code", "medium", "jwt.decode() does not verify",
        r"\bjwt\.decode\(", JS, "use jwt.verify() before trusting any claim"),
@@ -111,8 +118,18 @@ IGNORE_MARKER = re.compile(r"(?:#|//|/\*)\s*slopcheck:\s*ignore", re.I)
 
 
 def mask(value: str) -> str:
-    """Show just enough of a secret to recognise it, never enough to use it."""
-    return value[:4] + "…" + ("*" * 4) if len(value) > 8 else "*" * 8
+    """Show just enough of a secret to recognise it, never enough to use it. Four characters are a key's
+    prefix (`sk-p`, `AKIA`) but a third of a 12-character password, so short values show nothing."""
+    return value[:4] + "…" + ("*" * 4) if len(value) >= 16 else "*" * 8
+
+
+def redact(text: str) -> str:
+    """`text` with every value a rule would mask replaced by its mask."""
+    for rule in RULES:
+        if rule.category == "secret" or rule.secret_group:
+            text = rule.pattern.sub(lambda m: m.group(0).replace(m.group(rule.secret_group),
+                                                                 mask(m.group(rule.secret_group))), text)
+    return text
 
 
 def scan_line(line: str, suffix: str) -> list[tuple[Rule, str]]:
@@ -134,6 +151,6 @@ def scan_line(line: str, suffix: str) -> list[tuple[Rule, str]]:
                 continue  # already reported by a specific rule (e.g. api_key = "sk-…")
             hits.append((rule, mask(value)))
         else:
-            snippet = line.strip()
+            snippet = redact(line.strip())
             hits.append((rule, snippet if len(snippet) <= 70 else snippet[:69] + "…"))
     return hits

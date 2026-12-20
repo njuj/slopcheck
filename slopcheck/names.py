@@ -144,5 +144,26 @@ def lookalike(name: str, ecosystem: str) -> str | None:
     return next((p for p in sorted(candidates) if edit_distance(n, p) == 1), None)
 
 
+def resemblance(name: str, target: str, ecosystem: str) -> str:
+    """How `name` comes to look like `target`, as `lookalike` found it: 'one typo away from `requests` (two
+    neighbouring letters swapped)' or '`openai` plus the decorative prefix `python-`'."""
+    n = canonical(name, ecosystem)
+    for prefix in _PREFIXES:
+        if n == prefix + target:
+            return f"`{target}` plus the decorative prefix `{prefix}`"
+    for suffix in _SUFFIXES:
+        if n == target + suffix:
+            return f"`{target}` plus the decorative suffix `{suffix}`"
+    if len(n) > len(target):
+        how = "one letter added"
+    elif len(n) < len(target):
+        how = "one letter missing"
+    elif sorted(n) == sorted(target):
+        how = "two neighbouring letters swapped"
+    else:
+        how = "one letter changed"
+    return f"one typo away from `{target}` ({how})"
+
+
 def import_name_mixup(name: str, ecosystem: str) -> str | None:
     return IMPORT_NAME_MIXUPS.get(canonical(name, ecosystem)) if ecosystem == "pypi" else None

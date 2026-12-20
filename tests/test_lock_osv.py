@@ -148,6 +148,7 @@ class OSVTest(unittest.TestCase):
         vuln("GHSA-29mw-wpgm-hmr9", "MODERATE", "4.17.21", "CVE-2020-28500"),
         vuln("GHSA-aaaa-django", "CRITICAL", "3.2.25", "CVE-2024-0001", "Django", "PyPI"),
         vuln("PYSEC-2024-1", None, "3.2.25", "CVE-2024-0001", "django", "PyPI", aliases=("GHSA-aaaa-django",)),
+        vuln("GHSA-j8r2-6x86-q33q", "MODERATE", "2.31.0", "CVE-2023-32681", "requests", "PyPI"),
     ]}
 
     def test_malware_vulnerabilities_and_fix_version(self):

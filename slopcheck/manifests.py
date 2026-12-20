@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-import json
 import re
 import tomllib
+import urllib.parse
+from dataclasses import replace
 from pathlib import Path
 
+from .lockfiles import Lines, _object, _table
 from .model import Dependency
 
 # PEP 508 name at the start of a requirement; everything after (extras, specifiers, markers, URL) is ignored.
@@ -15,6 +17,13 @@ _DIRECT_REF = re.compile(r"\s*(?:\[[^\]]*\])?\s*@")
 _NON_REGISTRY_NPM = ("file:", "link:", "workspace:", "portal:", "git", "http:", "https:", "github:", "npm:")
 _GITHUB_SHORTHAND = re.compile(r"^[\w.-]+/[\w.-]+")  # "user/repo#tag"
 NPM_SECTIONS = ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies")
+PUBLIC_REGISTRIES = {"pypi.org", "pypi.python.org", "registry.npmjs.org", "registry.npmjs.com", "registry.yarnpkg.com"}
+_INDEX_URL = re.compile(r"^\s*(?:-i|--index-url)(?:\s+|\s*=\s*)(\S+)")
+_NPMRC_REGISTRY = re.compile(r"^\s*(?:(@[^:=\s]+):)?registry\s*=\s*(\S+)")
+
+
+def _host(url: str) -> str:
+    return urllib.parse.urlsplit(url).hostname or url
 
 
 def is_requirements_file(path: Path) -> bool:
@@ -44,60 +53,66 @@ def parse_requirement(spec: str) -> tuple[str, bool] | None:
 
 
 def parse_requirements(text: str, file: str) -> list[Dependency]:
-    deps = []
+    deps, index = [], None
     for lineno, line in enumerate(text.splitlines(), 1):
+        option = _INDEX_URL.match(line)
+        if option and _host(option.group(1)) not in PUBLIC_REGISTRIES:
+            index = _host(option.group(1))           # pip reads --index-url wherever it stands in the file
         parsed = parse_requirement(line)
         if parsed:
             deps.append(Dependency(parsed[0], "pypi", file, lineno, parsed[1], version=pinned_version(line)))
-    return deps
+    return [replace(d, private_registry=index) for d in deps] if index else deps
 
 
-def _line_of(text: str, needle: str) -> int:
-    """Best-effort line number of a dependency inside a structured file."""
-    m = re.search(r"(?<![\w.-])" + re.escape(needle) + r"(?![\w.-])", text)
-    return text.count("\n", 0, m.start()) + 1 if m else 1
+def npm_registries(text: str) -> dict[str, str]:
+    """{"@scope" or "" for the default: registry host} from an .npmrc."""
+    return {m.group(1) or "": _host(m.group(2)) for line in text.splitlines() if (m := _NPMRC_REGISTRY.match(line))}
+
+
+def _strings(value) -> list[str]:
+    return [s for s in value if isinstance(s, str)] if isinstance(value, list) else []
 
 
 def parse_pyproject(text: str, file: str) -> list[Dependency]:
-    doc = tomllib.loads(text)
-    specs: list[str] = list(doc.get("project", {}).get("dependencies", []))
-    for group in doc.get("project", {}).get("optional-dependencies", {}).values():
-        specs += group
-    for group in doc.get("dependency-groups", {}).values():  # PEP 735
-        specs += [s for s in group if isinstance(s, str)]
+    doc, lines = tomllib.loads(text), Lines(text)
+    project = _table(doc.get("project"))
+    specs = _strings(project.get("dependencies"))
+    for group in _table(project.get("optional-dependencies")).values():
+        specs += _strings(group)
+    for group in _table(doc.get("dependency-groups")).values():  # PEP 735
+        specs += _strings(group)
     deps = []
     for spec in specs:
         parsed = parse_requirement(spec)
         if parsed:
-            deps.append(Dependency(parsed[0], "pypi", file, _line_of(text, parsed[0]), parsed[1],
+            deps.append(Dependency(parsed[0], "pypi", file, lines.word(parsed[0]), parsed[1],
                                    version=pinned_version(spec)))
-    poetry = doc.get("tool", {}).get("poetry", {})
-    tables = [poetry.get("dependencies", {}), poetry.get("dev-dependencies", {})]
-    tables += [g.get("dependencies", {}) for g in poetry.get("group", {}).values()]
+    poetry = _table(_table(doc.get("tool")).get("poetry"))
+    tables = [_table(poetry.get("dependencies")), _table(poetry.get("dev-dependencies"))]
+    tables += [_table(_table(g).get("dependencies")) for g in _table(poetry.get("group")).values()]
     for table in tables:
         for name, value in table.items():
             if name.lower() == "python":
                 continue
             local = isinstance(value, dict) and any(k in value for k in ("git", "path", "url"))
-            deps.append(Dependency(name, "pypi", file, _line_of(text, name), not local))
+            deps.append(Dependency(name, "pypi", file, lines.word(name), not local))
     return deps
 
 
 def parse_package_json(text: str, file: str) -> list[Dependency]:
-    doc = json.loads(text)
+    doc, lines = _object(text), Lines(text)
     deps = []
     for section in NPM_SECTIONS:
-        for name, version in (doc.get(section) or {}).items():
+        for name, version in _table(doc.get(section)).items():
             version = str(version)
             from_registry = not (version.startswith(_NON_REGISTRY_NPM) or _GITHUB_SHORTHAND.match(version))
             exact = _NPM_EXACT.match(version.strip())
-            deps.append(Dependency(name, "npm", file, _line_of(text, f'"{name}"'), from_registry,
+            deps.append(Dependency(name, "npm", file, lines.word(f'"{name}"'), from_registry,
                                    version=exact.group(1) if exact else None))
     return deps
 
 
-def parse_manifest(path: Path, display: str) -> list[Dependency]:
-    text = path.read_text(encoding="utf-8", errors="replace")
+def parse_manifest(path: Path, display: str, text: str) -> list[Dependency]:
     if path.name == "package.json":
         return parse_package_json(text, display)
     if path.name == "pyproject.toml":

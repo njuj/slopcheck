@@ -25,38 +25,38 @@ $ slopcheck my-vibe-app/
  slopcheck v0.2.0  ·  9 dependencies + 4 locked  ·  6 files  ·  online  ·  3.1s
 
  DEPENDENCIES
-  ✖ CRITICAL package-lock.json:27  flatmap-stream  known malicious package
-                                   Malicious Package in flatmap-stream (GHSA-9x64-5r7x-2q53, GHSA-mh6f-8j2x-4483, MAL-2025-20690) (installed through the lockfile)
-                                   └ fix: remove it now, and treat any machine that installed it as compromised: rotate the secrets it could read
-  ✖ CRITICAL package.json:7        axois  known malicious package
-                                   Malicious Package in axois (GHSA-wpfc-3w63-g4hm, MAL-2025-15245)
-                                   └ fix: remove it now, and treat any machine that installed it as compromised: rotate the secrets it could read
-  ✖ CRITICAL package.json:8        react-secure-auth-hooks  does not exist on npm
-                                   the name is unregistered (or was removed), so an AI likely invented it: anyone can register it and ship malware to everyone who copies this file
-                                   └ fix: remove it, or find the real package name in the library's own docs
-  ✖ CRITICAL package.json:9        event-stream  known malicious package
-                                   Critical severity vulnerability that affects event-stream and flatmap-stream (GHSA-mh6f-8j2x-4483)
-                                   └ fix: remove it now, and treat any machine that installed it as compromised: rotate the secrets it could read
-  ✖ CRITICAL requirements.txt:3    reqeusts  does not exist on PyPI
-                                   a look-alike of `requests` that nobody owns yet: anyone can register it and ship malware to everyone who copies this file
-                                   └ fix: did you mean `requests`?
-  ✖ CRITICAL requirements.txt:4    cv2  does not exist on PyPI
-                                   `cv2` is the import name of `opencv-python`, and nobody owns it on PyPI yet: anyone can register it and ship malware to everyone who copies this file
-                                   └ fix: did you mean `opencv-python`?
-  ✖ HIGH     package.json:6        axios  34 known vulnerabilities in 1.7.0
-                                   axios Vulnerable to Full Man-in-the-Middle via Prototype Pollution Gadget in `config.proxy`: CVE-2026-44494, CVE-2026-44495, CVE-2026-25639 and 31 more
-                                   └ fix: upgrade to 1.20.0 or later
+  CRITICAL package-lock.json:27  flatmap-stream  known malicious package
+                                 Malicious Package in flatmap-stream (GHSA-9x64-5r7x-2q53, GHSA-mh6f-8j2x-4483, MAL-2025-20690) (installed through the lockfile)
+                                 └ fix: remove it now, and treat any machine that installed it as compromised: rotate the secrets it could read
+  CRITICAL package.json:7        axois  known malicious package
+                                 Malicious Package in axois (GHSA-wpfc-3w63-g4hm, MAL-2025-15245)
+                                 └ fix: remove it now, and treat any machine that installed it as compromised: rotate the secrets it could read
+  CRITICAL package.json:8        react-secure-auth-hooks  does not exist on npm
+                                 the name is unregistered (or was removed), so an AI likely invented it: anyone can register it and ship malware to everyone who copies this file
+                                 └ fix: remove it, or find the real package name in the library's own docs
+  CRITICAL package.json:9        event-stream  known malicious package
+                                 Critical severity vulnerability that affects event-stream and flatmap-stream (GHSA-mh6f-8j2x-4483)
+                                 └ fix: remove it now, and treat any machine that installed it as compromised: rotate the secrets it could read
+  CRITICAL requirements.txt:3    reqeusts  does not exist on PyPI
+                                 a look-alike of `requests` that nobody owns yet: anyone can register it and ship malware to everyone who copies this file
+                                 └ fix: did you mean `requests`?
+  CRITICAL requirements.txt:4    cv2  does not exist on PyPI
+                                 `cv2` is the import name of `opencv-python`, and nobody owns it on PyPI yet: anyone can register it and ship malware to everyone who copies this file
+                                 └ fix: did you mean `opencv-python`?
+  HIGH     package.json:6        axios  34 known vulnerabilities in 1.7.0
+                                 axios Vulnerable to Full Man-in-the-Middle via Prototype Pollution Gadget in `config.proxy`: CVE-2026-44494, CVE-2026-44495, CVE-2026-25639 and 31 more
+                                 └ fix: upgrade to 1.20.0 or later
   …
 
  SECRETS
-  ✖ CRITICAL .env:1  sk-p…****  OpenAI API key
-                     └ fix: rotate it in the OpenAI dashboard and read it from an environment variable
+  CRITICAL .env:1  sk-p…****  OpenAI API key
+                   └ fix: rotate it in the OpenAI dashboard and read it from an environment variable
 
  CODE
-  ✖ HIGH     app.py:12     return db.execute(f"SELECT * FROM users WHERE id = {uid}").fetchone()  SQL built from strings
-                           └ fix: use parameters: cursor.execute("... WHERE id = %s", (user_id,))
-  ✖ HIGH     app.py:16     return requests.get(url, verify=False).json()  TLS verification turned off
-                           └ fix: fix the certificate chain (or pass a CA bundle) instead of disabling verification
+  HIGH     app.py:12     return db.execute(f"SELECT * FROM users WHERE id = {uid}").fetchone()  SQL built from strings
+                         └ fix: use parameters: cursor.execute("... WHERE id = %s", (user_id,))
+  HIGH     app.py:16     return requests.get(url, verify=False).json()  TLS verification turned off
+                         └ fix: fix the certificate chain (or pass a CA bundle) instead of disabling verification
   …
 
  7 critical  ·  4 high  ·  2 medium  ·  1 low

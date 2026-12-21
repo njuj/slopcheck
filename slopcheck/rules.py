@@ -42,7 +42,7 @@ def _r(rule_id, category, severity, title, pattern, extensions, fix, secret_grou
 
 
 RULES = [
-    # ── secrets ─────────────────────────────────────────────────────────────
+    # secrets
     _r("aws-access-key", "secret", "critical", "AWS access key", r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b", ANY,
        "revoke it in IAM, then load credentials from the environment or a secrets manager"),
     _r("github-token", "secret", "critical", "GitHub token",
@@ -64,7 +64,7 @@ RULES = [
        r"(?i)\b(?:password|passwd|pwd|api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret)\b"
        r"[\"']?\s*[:=]\s*[\"']([^\"'\s]{8,})[\"']", ANY,
        "move it to an environment variable or a secrets manager", secret_group=1),
-    # ── python ──────────────────────────────────────────────────────────────
+    # python
     _r("flask-debug", "code", "high", "Flask debug mode in code", r"\.run\([^)#]{0,200}debug\s*=\s*True", PY,
        "the Werkzeug debugger runs arbitrary code for anyone who can reach it; drive it from an env var"),
     _r("django-debug", "code", "medium", "Django DEBUG on", r"^\s*DEBUG\s*=\s*True\b", PY,
@@ -89,7 +89,7 @@ RULES = [
     _r("cors-allow-all-py", "code", "medium", "CORS open to every origin",
        r"(?:allow_origins\s*=\s*\[\s*[\"']\*[\"']|\bCORS\(\s*app\s*\))", PY,
        "list the origins that may call this API"),
-    # ── javascript / typescript ─────────────────────────────────────────────
+    # javascript / typescript
     _r("tls-reject-off", "code", "high", "TLS verification turned off",
        r"(?:NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*[\"']?0|rejectUnauthorized\s*:\s*false)", JS,
        "fix the certificate chain instead of disabling verification"),

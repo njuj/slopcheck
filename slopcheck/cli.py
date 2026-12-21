@@ -16,8 +16,8 @@ from .model import SEVERITIES, rank
 from .scanner import Report, scan
 
 COLORS = {"critical": "1;31", "high": "31", "medium": "33", "low": "36"}
-UNICODE = {"critical": "✖", "high": "✖", "medium": "⚠", "low": "•", "sep": "·", "fix": "└", "arrow": "→"}
-ASCII = {"critical": "X", "high": "x", "medium": "!", "low": "-", "sep": "|", "fix": "`-", "arrow": "->"}
+UNICODE = {"sep": "·", "fix": "└"}
+ASCII = {"sep": "|", "fix": "`-"}
 SECTIONS = (("dependency", "DEPENDENCIES"), ("secret", "SECRETS"), ("code", "CODE"), ("config", "CONFIG"))
 SCHEMA_VERSION = 2
 # Control characters, and the format characters that reorder or hide text (bidi overrides, zero-width marks):
@@ -72,14 +72,14 @@ def render(report: Report, elapsed: float, color: bool, g: dict) -> str:
         lines.append(paint(f" {heading}", "1"))
         width = max(len(f"{clean(f.file)}:{f.line}") for f in items)
         for f in items:
-            badge = paint(f"{g[f.severity]} {f.severity.upper():<8}", COLORS[f.severity])
+            badge = paint(f"{f.severity.upper():<8}", COLORS[f.severity])
             where = paint(f"{clean(f.file)}:{f.line}".ljust(width), "2")
             subject = paint(clean(f.subject), "1") + "  " if f.subject else ""
             lines.append(f"  {badge} {where}  {subject}{clean(f.title)}")
             if f.detail:
-                lines.append(paint(f"  {' ' * 10} {' ' * width}  {clean(f.detail)}", "2"))
+                lines.append(paint(f"  {' ' * 8} {' ' * width}  {clean(f.detail)}", "2"))
             if f.fix:
-                lines.append(f"  {' ' * 10} {' ' * width}  " + paint(f"{g['fix']} fix: {clean(f.fix)}", "32"))
+                lines.append(f"  {' ' * 8} {' ' * width}  " + paint(f"{g['fix']} fix: {clean(f.fix)}", "32"))
         lines.append("")
     if report.skipped:
         lines.append(paint(" NOT SCANNED", "1"))

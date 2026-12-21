@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.1
+
+### Output
+- Text output: the severity symbols (heavy X, warning sign, bullet) are gone; the severity word carries
+  the result, and detail and fix lines move two columns left to stay aligned. JSON output is unchanged.
+
 ## 0.3.0
 
 ### Security

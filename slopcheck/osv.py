@@ -14,7 +14,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 from .model import Dependency, Finding, rank
-from .registry import USER_AGENT
+from .registry import USER_AGENT, read_json
 
 API = "https://api.osv.dev/v1"
 ECOSYSTEM = {"pypi": "PyPI", "npm": "npm"}
@@ -76,9 +76,12 @@ class OSV:
         req = urllib.request.Request(url, data=data, headers={"User-Agent": USER_AGENT, "Content-Type": "application/json"})
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                return json.load(resp)
+                doc = read_json(resp)
         except (urllib.error.URLError, TimeoutError, OSError, ValueError) as e:
             raise OSVError(str(getattr(e, "reason", e))) from None
+        if not isinstance(doc, dict):
+            raise OSVError("unexpected answer from OSV.dev")
+        return doc
 
     def query(self, deps: list[Dependency]) -> dict[tuple, list[str]]:
         """{(ecosystem, canonical name, version or None): [advisory ids]}"""
@@ -90,16 +93,31 @@ class OSV:
                        for e, n, v in chunk]
             # shortcut: a package with more advisories than one response holds gets a next_page_token, which is
             # not followed; the first page already decides "vulnerable" and holds the malware entries in practice
-            results = self._call(f"{API}/querybatch", {"queries": queries}).get("results", [])
+            results = self._call(f"{API}/querybatch", {"queries": queries}).get("results")
+            # results pair with queries by position: a short or reshaped list cannot be read as "no advisories"
+            if not isinstance(results, list) or len(results) != len(chunk):
+                raise OSVError(f"OSV.dev answered {len(results) if isinstance(results, list) else 'no'} results "
+                               f"for {len(chunk)} packages")
             for key, res in zip(chunk, results):
-                out[key] = [v["id"] for v in (res or {}).get("vulns", [])]
+                res = res or {}
+                vulns = (res.get("vulns") or []) if isinstance(res, dict) else None
+                if not isinstance(vulns, list) or not all(isinstance(v, dict) and isinstance(v.get("id"), str)
+                                                          for v in vulns):
+                    raise OSVError("unexpected answer from OSV.dev")
+                out[key] = [v["id"] for v in vulns]
         return out
 
     def details(self, ids) -> dict[str, dict]:
+        """The advisories that could be read; one that fails is left out, not allowed to sink the others."""
+        def one(i):
+            try:
+                return self._call(f"{API}/vulns/{i}")
+            except OSVError:
+                return None
         ids = sorted(set(ids))
         with ThreadPoolExecutor(self.workers) as pool:
-            docs = list(pool.map(lambda i: self._call(f"{API}/vulns/{i}"), ids))
-        return dict(zip(ids, docs))
+            docs = list(pool.map(one, ids))
+        return {i: d for i, d in zip(ids, docs) if d is not None}
 
 
 def _short(ids: list[str], docs: dict) -> str:
@@ -112,22 +130,27 @@ def _short(ids: list[str], docs: dict) -> str:
     return ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
 
 
-def findings(deps: list[Dependency], hits: dict, docs: dict) -> list[Finding]:
+def findings(deps: list[Dependency], hits: dict, docs: dict, unread=frozenset()) -> list[Finding]:
+    """`unread`: advisory ids OSV.dev listed for a package but whose details could not be fetched."""
     out, seen = [], set()
     for dep in deps:
         key = (dep.ecosystem, canonical(dep.name, dep.ecosystem), dep.version)
         if key in seen or not hits.get(key):
             continue
         seen.add(key)
-        vulns = [docs[i] for i in hits[key] if i in docs]
+        vulns = [docs.get(i) or {"id": i} for i in hits[key] if i in docs or i in unread]
+        if not vulns:
+            continue
         where = "" if dep.direct else " (installed through the lockfile)"
         malware = [v for v in vulns if is_malware(v)]
         if malware:
+            ids = [v["id"] for v in malware]
             out.append(Finding("critical", "dependency", "known malicious package", dep.file, dep.line,
                                f"{malware[0].get('summary') or 'reported as malware'} "
-                               f"({_short([v['id'] for v in malware], docs)}){where}",
+                               f"({_short(ids, docs)}){where}",
                                "remove it now, and treat any machine that installed it as compromised: rotate the "
-                               "secrets it could read", dep.name))
+                               "secrets it could read", dep.name, "known-malware", "confirmed",
+                               "OSV.dev: " + ", ".join(ids)))
             continue
         if not dep.version:
             continue                  # by name alone, only malware is meaningful
@@ -139,12 +162,18 @@ def findings(deps: list[Dependency], hits: dict, docs: dict) -> list[Finding]:
         fixes = [min(f, key=_version_key) for v in vulns if (f := fixed_versions(v, dep))]
         top = sorted(vulns, key=lambda v: -rank(severity_of(v)))
         n = len(vulns)
+        missing = [v["id"] for v in vulns if v["id"] in unread]
+        if fixes:
+            fix = f"upgrade to {max(fixes, key=_version_key)} or later"
+        elif missing:
+            fix = f"the details of {', '.join(missing)} could not be read: look there for a fixed version"
+        else:
+            fix = "no fixed version is published yet: check the advisories for a workaround"
         out.append(Finding(worst, "dependency", f"{n} known vulnerabilit{'y' if n == 1 else 'ies'} in {dep.version}",
                            dep.file, dep.line,
                            f"{top[0].get('summary') or top[0]['id']}: {_short([v['id'] for v in top], docs)}{where}",
-                           f"upgrade to {max(fixes, key=_version_key)} or later" if fixes else
-                           "no fixed version is published yet: check the advisories for a workaround",
-                           dep.name))
+                           fix, dep.name, "known-vulnerability", "confirmed",
+                           "OSV.dev: " + ", ".join(v["id"] for v in top)))
     return out
 
 
@@ -159,6 +188,15 @@ def check(deps: list[Dependency], client: OSV | None = None) -> list[Finding]:
         wanted = {i for (e, n, v), ids in hits.items() for i in ids if v or i.startswith("MAL-") or i.startswith("GHSA-")}
         docs = client.details(wanted)
     except OSVError as e:
+        reason = e.args[0] if e.args else ""
         return [Finding("low", "dependency", "could not check OSV.dev for known malware and vulnerabilities",
-                        deps[0].file, 1, e.args[0] if e.args else "")]
-    return findings(deps, hits, docs)
+                        deps[0].file, 1, reason, rule="osv-unavailable", confidence="confirmed", evidence=reason)]
+    unread = wanted - docs.keys()
+    out = findings(deps, hits, docs, unread)
+    if unread:
+        ids, n = ", ".join(sorted(unread)), len(unread)
+        out.append(Finding("low", "dependency", f"could not read {n} advisor{'y' if n == 1 else 'ies'} from OSV.dev",
+                           deps[0].file, 1,
+                           f"{ids}: the packages they affect are still reported, possibly without severity or fix",
+                           rule="osv-unavailable", confidence="confirmed", evidence=ids))
+    return out

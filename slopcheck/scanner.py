@@ -5,24 +5,27 @@ from __future__ import annotations
 import fnmatch
 import json
 import os
+import stat
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from . import deps as dep_checks
 from . import osv
 from .lockfiles import is_lockfile, parse_lockfile
-from .manifests import is_manifest, parse_manifest
+from .manifests import PUBLIC_REGISTRIES, is_manifest, npm_registries, parse_manifest
 from .model import Dependency, Finding, rank
 from .names import is_popular
 from .registry import Registry
-from .rules import JS, PY, scan_line
+from .rules import JS, PY, redact, scan_line
 
 SKIP_DIRS = {".git", ".hg", ".svn", "node_modules", "venv", ".venv", "env", ".env", "__pycache__", "dist", "build",
              ".next", ".nuxt", ".tox", ".nox", ".mypy_cache", ".pytest_cache", ".ruff_cache", "site-packages",
              "vendor", "coverage", ".idea", ".vscode", "out", "target"}
 SOURCE_SUFFIXES = set(PY) | set(JS) | {".json", ".yml", ".yaml", ".toml", ".ini", ".cfg", ".conf", ".properties",
                                        ".sh", ".ps1", ".tf", ".xml", ".php", ".rb", ".go", ".java", ".cs", ".kt"}
-MAX_FILE_BYTES = 1_000_000
+MAX_FILE_BYTES = 1_000_000              # source files: bigger ones are generated or minified
+MAX_DEPENDENCY_FILE_BYTES = 64_000_000  # manifests and lockfiles: a 1,700-package package-lock is about 1 MB
+NOT_CHECKED = {"parse-error", "registry-unavailable", "osv-unavailable"}
 
 
 @dataclass
@@ -33,9 +36,14 @@ class Report:
     locked: list[Dependency] = field(default_factory=list)   # every package a lockfile pins
     findings: list[Finding] = field(default_factory=list)
     online: bool = True
+    skipped: list[tuple[str, str]] = field(default_factory=list)  # (file, reason): files that were not read
 
     def worst(self) -> str | None:
         return max((f.severity for f in self.findings), key=rank, default=None)
+
+    @property
+    def complete(self) -> bool:
+        return not self.skipped and not any(f.rule in NOT_CHECKED for f in self.findings)
 
 
 def is_env_file(path: Path) -> bool:
@@ -47,16 +55,38 @@ def _excluded(rel: str, patterns: list[str]) -> bool:
     return any(fnmatch.fnmatch(rel, p) or fnmatch.fnmatch(rel, p.rstrip("/") + "/*") for p in patterns)
 
 
-def iter_files(root: Path, exclude: list[str]):
+def _kind(path: Path) -> str:
+    """'dir', 'file', or why the walk leaves it alone. A Windows junction is a link too: os.walk follows it,
+    and one pointing at its own parent made every file appear 31 times."""
+    try:
+        st = os.lstat(path)
+    except OSError as e:
+        return f"could not read: {e.strerror or e}"
+    junction = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", None)    # Windows only
+    if stat.S_ISLNK(st.st_mode) or junction and getattr(st, "st_reparse_tag", 0) == junction:
+        return "link, not followed"
+    if stat.S_ISDIR(st.st_mode):
+        return "dir"
+    return "file" if stat.S_ISREG(st.st_mode) else "not a regular file"
+
+
+def iter_files(root: Path, exclude: list[str], skipped: list | None = None):
+    """(path, relative path) of every regular file under `root`. Links, devices and FIFOs are not opened; with
+    `skipped`, they are listed there with the reason."""
     for dirpath, dirnames, filenames in os.walk(root):
         rel_dir = Path(dirpath).relative_to(root).as_posix()
-        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS and
-                             not _excluded(d if rel_dir == "." else f"{rel_dir}/{d}", exclude))
+        kinds = {}
+        for name in sorted(set(d for d in dirnames if d not in SKIP_DIRS) | set(filenames)):
+            rel = name if rel_dir == "." else f"{rel_dir}/{name}"
+            if _excluded(rel, exclude):
+                continue
+            kinds[name] = _kind(Path(dirpath, name))
+            if kinds[name] not in ("dir", "file") and skipped is not None:
+                skipped.append((rel, kinds[name]))
+        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS and kinds.get(d) == "dir")
         for name in sorted(filenames):
-            path = Path(dirpath, name)
-            rel = path.relative_to(root).as_posix()
-            if not _excluded(rel, exclude):
-                yield path, rel
+            if kinds.get(name) == "file":
+                yield Path(dirpath, name), name if rel_dir == "." else f"{rel_dir}/{name}"
 
 
 def _gitignore_covers(root: Path, rel: str) -> bool:
@@ -65,7 +95,7 @@ def _gitignore_covers(root: Path, rel: str) -> bool:
     for gitignore in (root / ".gitignore", root / Path(rel).parent / ".gitignore"):
         if not gitignore.is_file():
             continue
-        for raw in gitignore.read_text(encoding="utf-8", errors="replace").splitlines():
+        for raw in (_read_text(gitignore) or "").splitlines():
             pattern = raw.strip()
             if not pattern or pattern.startswith(("#", "!")):
                 continue
@@ -75,12 +105,28 @@ def _gitignore_covers(root: Path, rel: str) -> bool:
     return False
 
 
-def _read_text(path: Path) -> str | None:
+class TooLarge(Exception):
+    pass
+
+
+def _read_bytes(path: Path, limit: int) -> bytes:
+    with open(path, "rb") as f:
+        # f.read(limit + 1) would allocate the whole limit for every small file; the bound on what is read
+        # still holds if the file grows after the fstat
+        raw = f.read(min(os.fstat(f.fileno()).st_size, limit) + 1)
+    if len(raw) > limit:
+        raise TooLarge(f"larger than {limit // 1_000_000} MB")
+    return raw
+
+
+def _read_text(path: Path, skipped: list | None = None, rel: str = "") -> str | None:
+    """A text file of up to MAX_FILE_BYTES; None for anything else. With `skipped`, a file that could not be read
+    is listed there (a binary file is not: it is not text)."""
     try:
-        if path.stat().st_size > MAX_FILE_BYTES:
-            return None
-        raw = path.read_bytes()
-    except OSError:
+        raw = _read_bytes(path, MAX_FILE_BYTES)
+    except (OSError, TooLarge) as e:
+        if skipped is not None:
+            skipped.append((rel, str(e) if isinstance(e, TooLarge) else f"could not read: {e.strerror or e}"))
         return None
     if b"\0" in raw[:1024]:
         return None
@@ -91,28 +137,45 @@ def _notebook_lines(text: str) -> list[str]:
     """Code cells of a Jupyter notebook, so line rules see source rather than JSON."""
     try:
         cells = json.loads(text).get("cells", [])
-    except (json.JSONDecodeError, AttributeError):
+    except (ValueError, AttributeError, RecursionError):
         return text.splitlines()
     lines = []
-    for cell in cells:
-        source = cell.get("source", [])
-        lines += ("".join(source) if isinstance(source, list) else str(source)).splitlines()
+    for cell in cells if isinstance(cells, list) else []:
+        source = cell.get("source", []) if isinstance(cell, dict) else []
+        lines += ("".join(map(str, source)) if isinstance(source, list) else str(source)).splitlines()
     return lines
 
 
-def scan_code(path: Path, rel: str) -> list[Finding]:
+def scan_code(path: Path, rel: str, skipped: list | None = None) -> list[Finding]:
     suffix = ".env" if is_env_file(path) else path.suffix.lower()
     if suffix not in SOURCE_SUFFIXES and suffix != ".env":
         return []
-    text = _read_text(path)
+    text = _read_text(path, skipped, rel)
     if text is None:
         return []
     lines = _notebook_lines(text) if suffix == ".ipynb" else text.splitlines()
     out = []
     for lineno, line in enumerate(lines, 1):
         for rule, subject in scan_line(line, suffix):
-            out.append(Finding(rule.severity, rule.category, rule.title, rel, lineno, fix=rule.fix, subject=subject))
+            matched = rule.pattern.search(line).group(0)
+            out.append(Finding(rule.severity, rule.category, rule.title, rel, lineno, fix=rule.fix, subject=subject,
+                               rule=rule.id, confidence=rule.confidence, evidence=redact(matched)[:200]))
     return out
+
+
+def _parse(path: Path, rel: str, report: Report) -> None:
+    kind = "manifest" if is_manifest(path) else "lockfile"
+    try:
+        text = _read_bytes(path, MAX_DEPENDENCY_FILE_BYTES).decode("utf-8", errors="replace")
+        text = text.replace("\r\n", "\n").replace("\r", "\n")   # what read_text() did: the parsers expect \n
+        if kind == "manifest":
+            report.dependencies += parse_manifest(path, rel, text)
+        else:
+            report.locked += parse_lockfile(path, rel, text)
+    except (ValueError, OSError, RecursionError, TooLarge) as e:  # broken JSON / TOML, nested past the limit
+        reason = "nested too deeply" if isinstance(e, RecursionError) else str(e)
+        report.findings.append(Finding("low", "config", f"could not parse {kind}", rel, 1, reason,
+                                       rule="parse-error", confidence="confirmed", evidence=reason))
 
 
 def scan(root: Path, *, online: bool = True, exclude: list[str] | None = None,
@@ -120,25 +183,31 @@ def scan(root: Path, *, online: bool = True, exclude: list[str] | None = None,
     root = root.resolve()
     exclude = exclude or []
     report = Report(root=str(root), online=online)
-    for path, rel in iter_files(root, exclude):
-        if is_manifest(path):
-            try:
-                report.dependencies += parse_manifest(path, rel)
-            except (ValueError, OSError) as e:  # broken JSON / TOML
-                report.findings.append(Finding("low", "config", "could not parse manifest", rel, 1, str(e)))
-        elif is_lockfile(path):
-            try:
-                report.locked += parse_lockfile(path, rel)
-            except (ValueError, OSError) as e:
-                report.findings.append(Finding("low", "config", "could not parse lockfile", rel, 1, str(e)))
+    npmrc = {}
+    for path, rel in iter_files(root, exclude, report.skipped):
+        dependency_file = is_manifest(path) or is_lockfile(path)
+        if dependency_file:
+            _parse(path, rel, report)
+        elif path.name == ".npmrc":
+            npmrc[Path(rel).parent.as_posix()] = npm_registries(_read_text(path) or "")
         report.files_scanned += 1
         if is_env_file(path):
             if _gitignore_covers(root, rel):
                 continue  # an ignored .env is exactly where secrets belong
             report.findings.append(Finding("high", "config", ".env file not in .gitignore", rel, 1,
                                            "one `git add .` away from publishing every secret in it",
-                                           "add `.env` to .gitignore and commit a `.env.example` instead"))
-        report.findings += scan_code(path, rel)
+                                           "add `.env` to .gitignore and commit a `.env.example` instead",
+                                           rule="env-not-ignored", confidence="heuristic",
+                                           evidence="no .gitignore pattern next to it or at the root matches it"))
+        # a lockfile over 1 MB is still parsed above; leaving it out of the secret scan is not a gap
+        report.findings += scan_code(path, rel, None if dependency_file else report.skipped)
+
+    # npm installs from the registry the .npmrc beside package.json (or at the root) names for the package's scope
+    for i, d in enumerate(report.dependencies):
+        config = npmrc.get(Path(d.file).parent.as_posix()) or npmrc.get(".") or {}
+        host = config.get(d.name.split("/")[0] if d.name.startswith("@") else "") or config.get("")
+        if d.ecosystem == "npm" and host and host not in PUBLIC_REGISTRIES:
+            report.dependencies[i] = replace(d, private_registry=host)
 
     # a direct dependency without a pinned version takes the version its lockfile installs; one the lockfile
     # takes from a path or git (the project itself, a workspace member) is not a registry package either

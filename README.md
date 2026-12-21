@@ -73,6 +73,7 @@ This is real output against the live registries and [OSV.dev](https://osv.dev). 
 | package is **known malware** (OSV: OpenSSF malicious-packages `MAL-…`, GitHub malware advisories) | critical |
 | pinned or locked version has **known vulnerabilities** (one finding per package, worst severity, nearest fixed version) | the advisory's |
 | package does not exist on PyPI / npm (or was unpublished) | critical |
+| not on PyPI / npm, but the file installs from a private index (`--index-url`, an `.npmrc` registry) | low |
 | registered in the last 30 days | high |
 | one typo or a decorative affix (`-py`, `python-`, `-sdk`…) away from a popular package, and little-known | high |
 | npm package runs `preinstall` / `install` / `postinstall` scripts | high if new or look-alike, else medium |
@@ -80,7 +81,7 @@ This is real output against the live registries and [OSV.dev](https://osv.dev). 
 | established package that is still one typo away from a popular one | low |
 | npm package with under 100 downloads a week | low |
 
-**Secrets** in every text file: AWS, GitHub, OpenAI, Anthropic, Stripe live, Slack and Google API keys, private keys, and hard-coded passwords and tokens. Values are **masked** in the output (`sk-p…****`) so the report itself is safe to paste into a ticket.
+**Secrets** in every text file: AWS, GitHub, OpenAI, Anthropic, Stripe live, Slack and Google API keys, private keys, and hard-coded passwords and tokens. Values are **masked** in the output (`sk-p…****`) so the report itself is safe to paste into a ticket. A value shorter than 16 characters shows no characters at all (`********`), and a secret on a line that a code rule quotes is masked there too.
 
 **Code** (Python, JS/TS, notebooks): Flask/Django debug on, hard-coded `SECRET_KEY`, `verify=False`, `rejectUnauthorized: false`, `yaml.load` without a safe loader, `pickle.loads`, `shell=True`, SQL built with f-strings / `%` / `+`, `eval` on input, CORS open to `*`, JWT `alg: none`, `jwt.decode` used as if it verified, `exec` with template strings, `innerHTML` / `dangerouslySetInnerHTML`, tokens in `localStorage`.
 
@@ -100,10 +101,40 @@ This is real output against the live registries and [OSV.dev](https://osv.dev). 
 - **Look-alike detection is deliberately conservative:** Damerau-Levenshtein distance 1 (a swapped pair counts as one typo), names under 5 characters skipped, scoped npm packages (`@org/x`) skipped because the scope owner controls them, and popular-vs-popular pairs such as `preact`/`react` never flagged.
 - **Age and history decide the severity:** a look-alike with years of releases and real downloads is a *low* "double-check", but the same name registered last week is *high*.
 - **An ignored `.env` is not scanned:** that file is exactly where secrets belong. One that `.gitignore` does not cover is flagged together with its contents.
-- **Network errors are reported, never guessed:** an unreachable registry produces "could not verify", not a false *critical*.
+- **Network errors are reported, never guessed:** an unreachable registry produces "could not verify", not a false *critical*. The same goes for an answer that is too big, nested too deeply or not shaped like a registry document: a PyPI answer without a release list is "could not verify", never "does not exist". An OSV.dev answer that does not hold one result per package is "could not check", never "no advisories"; one advisory that cannot be fetched is listed by id, and the others are still reported.
+- **Private indexes:** a `requirements*.txt` with `--index-url` (or `-i`) pointing away from PyPI, and an `.npmrc` (next to `package.json` or at the root) that sets `registry=` or `@scope:registry=`, install from somewhere slopcheck cannot see. A package missing from the public registry is then a *low* "not on PyPI / npm", not a hallucination. `--extra-index-url` does not count: pip still consults PyPI, so a name nobody owns there stays *critical* (that is dependency confusion).
 - **Malware and vulnerabilities come from [OSV.dev](https://osv.dev)**, one batch query for every package. A package with an exact version (pinned, or from the lockfile) gets every advisory for that version; one without gets the malware check only, because "has a CVE somewhere in its history" says nothing about the version you install. Advisories that are the same problem under several ids (GHSA, PYSEC, CVE) count once, and the suggested fix is the nearest fixed release on your version's own line.
 - **Lockfile packages get the OSV checks only.** The name checks (hallucinated, look-alike, brand-new) stay on the dependencies you declared yourself; your lockfile's hundreds of transitive packages were chosen by maintainers, not by an AI.
 - **Privacy:** only package **names and versions** go to the public PyPI, npm and OSV.dev APIs, never code or secrets. `--offline` sends nothing at all.
+
+## How sure is it
+
+Every finding in `--json` carries a `rule` id, a `confidence` and the `evidence` it rests on:
+
+| Confidence | Means | Findings |
+|---|---|---|
+| `confirmed` | PyPI, npm or OSV.dev said so | known malware and vulnerabilities, does not exist, registered N days ago, install scripts, download count, could not verify / check |
+| `strong` | a distinctive key format or a known import name | AWS, GitHub, OpenAI, Anthropic, Stripe, Slack and Google keys, private keys, import name used as package name |
+| `heuristic` | a name resemblance or a line pattern: worth a human look | look-alikes, `hard-coded credential`, every code rule, `.env` not in `.gitignore` |
+
+A look-alike says how the name differs, for example "one typo away from `requests` (two neighbouring letters swapped)" or "`openai` plus the decorative prefix `python-`". `evidence` holds the registry answer (`https://pypi.org/pypi/reqeusts/json: 404`), the advisory ids, or the matched text with secrets masked.
+
+## Safety and limits
+
+- **Read-only.** Nothing in the project is run, imported or installed. Only package names and versions leave the machine, and only to PyPI, npm and OSV.dev.
+- **Links are not followed.** Symlinks and Windows junctions, to files or folders, are listed as not scanned; so are devices and FIFOs, which are never opened.
+- **Bounded work:**
+
+  | Limit | Value |
+  |---|---|
+  | source file scanned for secrets and slips | 1 MB |
+  | manifest or lockfile parsed | 64 MB |
+  | one registry or OSV.dev answer | 64 MB (the largest real ones seen: 26 MB for npm's abbreviated `next`, 10 MB for PyPI's `grpcio-tools`) |
+  | nesting in JSON / TOML | Python's own limit; deeper is "could not parse" |
+
+  A file that is not read is listed under `NOT SCANNED` with the reason, and in `--json` as `skipped`. A run that skipped a file, could not parse one, or could not reach a registry or OSV.dev has `"complete": false`, and its "nothing found" line says it only covers the files that were read.
+- **No quadratic work on big files.** Lockfile and manifest line numbers no longer rescan the file for every package (a 20,000-package `package-lock.json` took 42 s in 0.2.0 and takes 0.1 s), and the three line rules that backtracked quadratically on a long line now bound the gap they search (see Limitations).
+- **Terminal output is escaped.** Control characters and the Unicode marks that reorder or hide text (bidi overrides, zero-width characters) in file names, code lines, package names and advisory summaries are printed as `\x1b`, `\u202e`. JSON output escapes every non-ASCII character.
 
 ## Install
 
@@ -131,7 +162,7 @@ Silence a reviewed line with a trailing `# slopcheck: ignore` or `// slopcheck: 
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/njuj/slopcheck
-    rev: v0.2.0
+    rev: v0.3.0
     hooks:
       - id: slopcheck
 ```
@@ -143,9 +174,18 @@ repos:
 - run: slopcheck . --fail-on high
 ```
 
+## Output
+
+`--json` gives `version`, `schema_version` (2), `root`, `online`, `complete`, `skipped` (`file`, `reason`), `dependencies` and `locked` (name, ecosystem, file, line, version, `private_registry`…) and `findings` (severity, category, title, file, line, detail, fix, subject, `rule`, `confidence`, `evidence`). Schema 2 only adds keys to what 0.2.0 printed.
+
 ## Limitations
 
 - A vulnerability is reported for the version installed, not checked for reachability: your code may never call the affected function.
+- OSV.dev pages a package's advisories when one answer cannot hold them; only the first page is read. The first page decides "vulnerable", and in practice holds the malware entries.
+- Private indexes are recognised from `--index-url` in requirements files and from `.npmrc` only, not from `pip.conf`, environment variables, Poetry sources, uv indexes or `.yarnrc.yml`.
+- Line rules bound the gap between a call and its argument to 200 characters (`app.run(... debug=True)`, `subprocess.run(... shell=True)`, `algorithms: [... "none"]`), so a slip spread wider than that on one line is missed. The worst line measured, 1 MB of `.run(` repeated, takes about 0.8 s.
+- A symlinked source file inside the project is not scanned, even when it points inside the project; scan the target directly.
+- Lockfile line numbers are found by searching for the entry's name from where the last one was found. When a name also appears elsewhere (a `requires` block, a `scripts` entry), the line can point at the wrong mention.
 - Version ordering for the "upgrade to" hint is simplified (numeric parts, pre-releases first), not full PEP 440 / semver.
 - Code rules are line-based regexes. A call split over several lines can slip through. They are tripwires for the most common slips, not a replacement for a SAST tool.
 - The popular-package list is curated by hand: good at catching imitations of famous names, blind to look-alikes of niche ones.
@@ -163,7 +203,7 @@ slopcheck/
 ├── rules.py       secret + code rules, masking, inline ignore
 ├── scanner.py     project walk, .env / .gitignore logic, notebooks
 └── cli.py         argparse, renderer, exit codes
-tests/             58 offline tests: registries and OSV are stubbed, secrets are assembled at runtime
+tests/             83 offline tests: registries and OSV are stubbed, secrets are assembled at runtime
 ```
 
 ```bash

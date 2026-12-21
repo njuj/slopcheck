@@ -19,6 +19,7 @@ class Dependency:
     from_registry: bool = True  # False for git / file / workspace / URL specs
     version: str | None = None  # exact version when pinned or locked
     direct: bool = True         # False: found only in a lockfile (a dependency of a dependency, or locked)
+    private_registry: str | None = None  # host of the index that replaces PyPI / npm for it (--index-url, .npmrc)
 
 
 @dataclass
@@ -29,6 +30,7 @@ class PackageInfo:
     weekly_downloads: int | None = None
     install_scripts: list[str] = field(default_factory=list)
     error: str | None = None
+    evidence: str = ""          # what the registry answered, for a package it does not list
 
 
 @dataclass
@@ -41,3 +43,7 @@ class Finding:
     detail: str = ""
     fix: str = ""
     subject: str = ""  # package name, masked secret or matched snippet
+    rule: str = ""
+    confidence: str = ""  # confirmed: a registry or OSV.dev says so · strong: a distinctive key format ·
+                          # heuristic: a name resemblance or a line pattern, worth a human look
+    evidence: str = ""

@@ -8,6 +8,7 @@ import os
 import re
 import sys
 import time
+import unicodedata
 from dataclasses import asdict
 from pathlib import Path
 
@@ -20,13 +21,20 @@ UNICODE = {"sep": "·", "fix": "└"}
 ASCII = {"sep": "|", "fix": "`-"}
 SECTIONS = (("dependency", "DEPENDENCIES"), ("secret", "SECRETS"), ("code", "CODE"), ("config", "CONFIG"))
 SCHEMA_VERSION = 2
-# Control characters, and the format characters that reorder or hide text (bidi overrides, zero-width marks):
-# file names, code lines and advisory summaries are not ours, and must not drive the terminal.
-_UNPRINTABLE = re.compile(r"[\x00-\x1f\x7f-\x9f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]")
+# Control characters, format characters that reorder or hide text (bidi overrides, zero-width marks, tag
+# characters), line and paragraph separators and lone surrogates, by Unicode category: file names, code lines and
+# advisory summaries are not ours, and must not drive the terminal. Printable ASCII is never looked up.
+_CANDIDATE = re.compile("[^\x20-\x7e]")
+_UNPRINTABLE = frozenset(("Cc", "Cf", "Zl", "Zp", "Cs"))
+
+
+def _escape(m: re.Match) -> str:
+    c = m.group()
+    return c.encode("unicode_escape").decode() if unicodedata.category(c) in _UNPRINTABLE else c
 
 
 def clean(text: str) -> str:
-    return _UNPRINTABLE.sub(lambda m: m.group().encode("unicode_escape").decode(), text)
+    return _CANDIDATE.sub(_escape, text)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -83,7 +91,7 @@ def render(report: Report, elapsed: float, color: bool, g: dict) -> str:
         lines.append("")
     if report.skipped:
         lines.append(paint(" NOT SCANNED", "1"))
-        lines += [f"  {clean(file)}  " + paint(reason, "2") for file, reason in report.skipped[:10]]
+        lines += [f"  {clean(file)}  " + paint(clean(reason), "2") for file, reason in report.skipped[:10]]
         if len(report.skipped) > 10:
             lines.append(paint(f"  {g['sep']} and {len(report.skipped) - 10} more (all of them in --json)", "2"))
         lines.append("")
@@ -99,7 +107,7 @@ def render(report: Report, elapsed: float, color: bool, g: dict) -> str:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if not args.path.is_dir():
-        print(f"slopcheck: not a directory: {args.path}", file=sys.stderr)
+        print(f"slopcheck: not a directory: {clean(str(args.path))}", file=sys.stderr)
         return 2
     started = time.perf_counter()
     report = scan(args.path, online=not args.offline, exclude=args.exclude)

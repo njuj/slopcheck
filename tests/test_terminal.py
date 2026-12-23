@@ -127,7 +127,7 @@ class UnexpectedError(unittest.TestCase):
             err = io.StringIO()
             with mock.patch("slopcheck.cli.scan", side_effect=RuntimeError("boom " + bad)), contextlib.redirect_stderr(err):
                 code = cli.main([str(p.parent), "--offline"])
-        self.assertEqual(code, 1)                                    # as an uncaught exception
+        self.assertEqual(code, 2)                    # the tool's own error code: 1 means findings
         self.assertTrue(err.getvalue().startswith("Traceback (most recent call last):"))
         self.assertIn("\nRuntimeError: boom " + shown + "\n", err.getvalue())
         self.assertEqual(raw_unsafe(err.getvalue()), [])

@@ -38,8 +38,13 @@ def clean(text: str) -> str:
     return _CANDIDATE.sub(_escape, text)
 
 
+class _Parser(argparse.ArgumentParser):
+    def error(self, message):
+        super().error(clean(message))     # argparse quotes the offending argument (a file name can start with -)
+
+
 def build_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(
+    ap = _Parser(
         prog="slopcheck",
         description="Catch hallucinated packages, typosquats, leaked secrets and the classic security slips of "
                     "AI-written code.")

@@ -134,7 +134,7 @@ A look-alike says how the name differs, for example "one typo away from `request
 
   A file that is not read is listed under `NOT SCANNED` with the reason, and in `--json` as `skipped`. A run that skipped a file, could not parse one, or could not reach a registry or OSV.dev has `"complete": false`, and its "nothing found" line says it only covers the files that were read.
 - **No quadratic work on big files.** Lockfile and manifest line numbers no longer rescan the file for every package (a 20,000-package `package-lock.json` took 42 s in 0.2.0 and takes 0.1 s), and the three line rules that backtracked quadratically on a long line now bound the gap they search (see Limitations).
-- **Terminal output is escaped.** Control characters and the Unicode marks that reorder or hide text (bidi overrides, zero-width characters) in file names, code lines, package names and advisory summaries are printed as `\x1b`, `\u202e`. JSON output escapes every non-ASCII character.
+- **Terminal output is escaped.** Control characters and the Unicode marks that reorder or hide text (bidi overrides, zero-width characters) in file names, code lines, package names and advisory summaries are printed as `\x1b`, `\u202e`. Escaping goes by Unicode category: every control, format (bidi, zero-width, tag characters), line or paragraph separator, lone surrogate and code point unassigned in the running Python's Unicode; private-use characters are not escaped. JSON output escapes every non-ASCII character.
 
 ## Install
 
@@ -154,7 +154,7 @@ slopcheck --exclude "tests/*"     # skip paths (node_modules, venv, dist… are 
 
 Silence a reviewed line with a trailing `# slopcheck: ignore` or `// slopcheck: ignore` comment.
 
-**Exit codes:** `0` nothing at or above `--fail-on` · `1` findings at or above it · `2` error
+**Exit codes:** `0` nothing at or above `--fail-on` · `1` findings at or above it · `2` error (not a directory, a bad option, or an unexpected error: its traceback, escaped, on stderr)
 
 ### As a pre-commit hook
 

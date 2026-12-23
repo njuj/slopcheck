@@ -25,7 +25,7 @@ SCHEMA_VERSION = 2
 # characters), line and paragraph separators and lone surrogates, by Unicode category: file names, code lines and
 # advisory summaries are not ours, and must not drive the terminal. Printable ASCII is never looked up.
 _CANDIDATE = re.compile("[^\x20-\x7e]")
-_UNPRINTABLE = frozenset(("Cc", "Cf", "Zl", "Zp", "Cs"))
+_UNPRINTABLE = frozenset(("Cc", "Cf", "Zl", "Zp", "Cs", "Cn"))   # Cn: unassigned in this Python's Unicode
 
 
 def _escape(m: re.Match) -> str:

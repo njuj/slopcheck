@@ -14,7 +14,8 @@ from dataclasses import asdict
 from pathlib import Path
 
 from . import __version__
-from .model import SEVERITIES, rank
+from .model import SEVERITIES, Dependency, rank
+from .sbom import FORMATS, export
 from .scanner import Report, scan
 
 COLORS = {"critical": "1;31", "high": "31", "medium": "33", "low": "36"}
@@ -48,14 +49,18 @@ def build_parser() -> argparse.ArgumentParser:
         prog="slopcheck",
         description="Catch hallucinated packages, typosquats, leaked secrets and the classic security slips of "
                     "AI-written code.")
-    ap.add_argument("path", nargs="?", default=".", type=Path, help="project directory (default: .)")
+    ap.add_argument("path", nargs="?", default=".", type=Path, help="project directory, or a CycloneDX or SPDX 2 JSON file to check (default: .)")
     ap.add_argument("--offline", action="store_true",
                     help="no network: skip the registry and OSV.dev lookups; name, secret and code checks only")
     ap.add_argument("--fail-on", choices=SEVERITIES, default="high",
                     help="lowest severity that makes the exit code 1 (default: high)")
     ap.add_argument("--exclude", action="append", default=[], metavar="GLOB",
                     help="skip paths matching this glob, relative to PATH (repeatable)")
-    ap.add_argument("--json", action="store_true", help="machine-readable output")
+    output = ap.add_mutually_exclusive_group()
+    output.add_argument("--json", action="store_true", help="machine-readable output")
+    output.add_argument("--sbom", choices=FORMATS,
+                        help="print what the lockfiles pin as CycloneDX 1.6 or SPDX 2.3 JSON instead of checking it "
+                             "(no network, exit code 0)")
     ap.add_argument("--no-color", action="store_true", help="disable ANSI colours")
     ap.add_argument("-V", "--version", action="version", version=f"%(prog)s {__version__}")
     return ap
@@ -119,21 +124,50 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
 
+def _row(dep: Dependency) -> dict:
+    return {key: value for key, value in vars(dep).items() if key != "lock"}
+
+
+def _export(args) -> int:
+    if not args.path.is_dir():
+        print(f"slopcheck: --sbom needs a project directory: {clean(str(args.path))}", file=sys.stderr)
+        return 2
+    report = scan(args.path, online=False, exclude=args.exclude)
+    try:
+        text, gaps = export(report, args.sbom)
+    except ValueError as e:                       # SOURCE_DATE_EPOCH
+        print(f"slopcheck: {clean(str(e))}", file=sys.stderr)
+        return 2
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(newline="\n")      # the same bytes on Windows
+    print(text)
+    for gap in gaps:
+        print(f"slopcheck: incomplete inventory: {clean(gap)}", file=sys.stderr)
+    return 0
+
+
 def _main(argv: list[str] | None) -> int:
     args = build_parser().parse_args(argv)
-    if not args.path.is_dir():
+    if args.sbom:
+        return _export(args)
+    if not args.path.is_dir() and not args.path.is_file():
         print(f"slopcheck: not a directory: {clean(str(args.path))}", file=sys.stderr)
         return 2
     started = time.perf_counter()
     report = scan(args.path, online=not args.offline, exclude=args.exclude)
     elapsed = time.perf_counter() - started
+    if args.path.is_file():
+        for f in report.findings:
+            if f.rule == "parse-error":
+                print(f"slopcheck: {clean(f.title)}: {clean(f.file)}: {clean(f.detail)}", file=sys.stderr)
+                return 2
 
     if args.json:
         print(json.dumps({"version": __version__, "schema_version": SCHEMA_VERSION, "root": report.root,
                           "online": report.online, "complete": report.complete,
                           "skipped": [{"file": file, "reason": reason} for file, reason in report.skipped],
-                          "dependencies": [asdict(d) for d in report.dependencies],
-                          "locked": [asdict(d) for d in report.locked],
+                          "dependencies": [_row(d) for d in report.dependencies],
+                          "locked": [_row(d) for d in report.locked],
                           "findings": [asdict(f) for f in report.findings]}, indent=2))
     else:
         if hasattr(sys.stdout, "reconfigure"):

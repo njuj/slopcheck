@@ -1,6 +1,23 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
+
+### Added
+- `--sbom cyclonedx` (CycloneDX 1.6 JSON) and `--sbom spdx` (SPDX 2.3 JSON) print what the lockfiles pin: name, exact
+  version, package URL, and the hashes and dependency relations the lockfile states. An inventory that is known to be
+  incomplete says so in the document and on stderr. No network; the same input gives the same bytes.
+- PATH can be a CycloneDX or SPDX 2 JSON file: its npm and PyPI packages get the name, registry and OSV.dev checks.
+  Components from git, a path or a URL are not looked up and are listed in `skipped`; a `components` or `packages`
+  value that is not a list is an error (exit 2). `repository_url` in an exported package URL is the host alone, since
+  an index path can hold a token. A negative `SOURCE_DATE_EPOCH` is an error.
+
+### Fixed
+- A manifest or lockfile that could not be read (locked by another program, no permission, over 64 MB) was only a
+  "could not parse" finding; it is now also listed in `skipped`. The finding no longer quotes the full path. An `.npmrc`
+  and a folder that could not be read were not reported at all; they are now in `skipped`, so `complete` is false.
+- npm aliases in `yarn.lock` and in a lockfileVersion 1 `package-lock.json` (`npm:real-name@1.2.3`) are listed and
+  checked under the real package name, and pnpm versions without the peer suffix (`1.2.3_react@17.0.0`). OSV.dev was
+  asked about the alias, or about a version that does not exist.
 
 ### Changed
 - **Breaking for scripts that read the exit code:** an unexpected error ended with Python's exit code 1, which reads

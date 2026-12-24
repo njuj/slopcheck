@@ -11,6 +11,15 @@ def rank(severity: str) -> int:
 
 
 @dataclass(frozen=True)
+class LockEntry:
+    """What a lockfile states about one entry besides its name and version. Only the SBOM export reads it."""
+    origin: str = ""                          # the URL it is installed from, as written (it may hold a credential)
+    files: tuple[tuple[str, str, str], ...] = ()          # (file or URL, "" when not named; algorithm; hex digest)
+    requires: tuple[tuple[str, str], ...] | None = None   # (name, version) of what it needs; None: not stated
+    by_project: bool = False                  # the lockfile says that the project itself requires it
+
+
+@dataclass(frozen=True)
 class Dependency:
     name: str
     ecosystem: str  # "pypi" | "npm"
@@ -20,6 +29,7 @@ class Dependency:
     version: str | None = None  # exact version when pinned or locked
     direct: bool = True         # False: found only in a lockfile (a dependency of a dependency, or locked)
     private_registry: str | None = None  # host of the index that replaces PyPI / npm for it (--index-url, .npmrc)
+    lock: LockEntry = field(default=LockEntry(), compare=False, repr=False)   # not part of the JSON output
 
 
 @dataclass

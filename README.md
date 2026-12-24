@@ -150,11 +150,27 @@ slopcheck path/to/app --json      # machine-readable
 slopcheck --offline               # no network: name, secret and code checks only
 slopcheck --fail-on medium        # stricter gate (default: high)
 slopcheck --exclude "tests/*"     # skip paths (node_modules, venv, dist… are always skipped)
+slopcheck --sbom cyclonedx        # print an SBOM of what the lockfiles pin (or: --sbom spdx)
+slopcheck bom.json                # check the packages of a CycloneDX or SPDX 2 JSON file
 ```
 
 Silence a reviewed line with a trailing `# slopcheck: ignore` or `// slopcheck: ignore` comment.
 
-**Exit codes:** `0` nothing at or above `--fail-on` · `1` findings at or above it · `2` error (not a directory, a bad option, or an unexpected error: its traceback, escaped, on stderr)
+**Exit codes:** `0` nothing at or above `--fail-on` · `1` findings at or above it · `2` error (no such directory or file, a file that is not a readable SBOM, a bad option, or an unexpected error: its traceback, escaped, on stderr)
+
+### SBOM export
+
+`slopcheck PATH --sbom cyclonedx` prints CycloneDX 1.6 JSON and `--sbom spdx` prints SPDX 2.3 JSON to standard output, built from the lockfiles alone: no network, no findings, exit code `0` (`2` on an error).
+
+- **Components:** name, exact version and package URL (`pkg:npm/%40babel/core@7.0.0`; PyPI names lower case with `-` for `_`; npm names keep their case). A package from a private index carries `repository_url`, one from git or a URL `vcs_url` or `download_url`. Users, passwords and query strings are removed from every URL. `repository_url` is the host alone, since some indexes put a token in the path (`https://pypi.fury.io/TOKEN/acme/`); a `vcs_url`, `download_url`, SPDX `downloadLocation` or distribution URL keeps its path, so a token written in that path stays: check before you share the document.
+- **Hashes** only when the lockfile states them; npm's base64 `integrity` is converted to hex. A Python package with a hash per wheel and sdist lists each file as a CycloneDX `distribution` reference; SPDX has room for one file per package, so there they are left out, with a comment. `Pipfile.lock` hashes name no file and are left out when there are several, also with a note.
+- **Relations** only when the lockfile states them: `package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `poetry.lock` and `uv.lock` do, `Pipfile.lock` does not. What the project itself requires is read from `package-lock.json` (version 2 and 3) and `uv.lock`. A component missing from the graph has unknown dependencies, not none.
+- **Incomplete inventories are marked:** a manifest with dependencies in no lockfile beside or above it, a dependency file or folder that was not read, a link that was not followed, a lockfile entry without an exact version. CycloneDX gets `compositions` with `incomplete` and a `slopcheck:incomplete` property per reason, SPDX a document comment and `DEPENDS_ON NOASSERTION`; each reason is also printed on stderr. Paths left out with `--exclude` and the folders that are always skipped are not listed.
+- **Same input, same bytes.** CycloneDX makes `serialNumber` and `timestamp` optional, so they are left out. SPDX requires a unique namespace and a creation time: the namespace is a hash of the content, and the time is 1970-01-01 with a comment that it is a placeholder. Set `SOURCE_DATE_EPOCH` (whole seconds, 0 or more; anything else is an error) to put a real time in either format. The project is named after its folder, so another folder name gives another document.
+
+### SBOM check
+
+`slopcheck FILE` reads a CycloneDX JSON or SPDX 2 JSON file. An SBOM does not say who chose a package, so every npm and PyPI component gets the checks of a declared dependency: name, registry and OSV.dev (name only with `--offline`). Components of other ecosystems or without a package URL are counted under `NOT SCANNED`, and so is a document that calls itself incomplete. A component marked as coming from git, a path or a URL (`vcs_url`, a `download_url` off the public registries, or the property `slopcheck:not-from-a-registry` set to `true`) is not looked up, and is counted under `NOT SCANNED`. A `components` or `packages` value that is not a list is an error (exit `2`). An SBOM found while scanning a directory is not read: it would list the lockfile's packages twice.
 
 ### As a pre-commit hook
 
@@ -162,7 +178,7 @@ Silence a reviewed line with a trailing `# slopcheck: ignore` or `// slopcheck: 
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/njuj/slopcheck
-    rev: v0.3.0
+    rev: v0.4.0
     hooks:
       - id: slopcheck
 ```
@@ -182,6 +198,7 @@ repos:
 
 - A vulnerability is reported for the version installed, not checked for reachability: your code may never call the affected function.
 - OSV.dev pages a package's advisories when one answer cannot hold them; only the first page is read. The first page decides "vulnerable", and in practice holds the malware entries.
+- SBOM: the tests check the structure against the specifications' required fields; the output has not been validated with the official JSON schemas. SBOMs in XML, YAML, tag-value or SPDX 3 are not read. The direct dependencies in pnpm's `importers` are not read.
 - Private indexes are recognised from `--index-url` in requirements files and from `.npmrc` only, not from `pip.conf`, environment variables, Poetry sources, uv indexes or `.yarnrc.yml`.
 - Line rules bound the gap between a call and its argument to 200 characters (`app.run(... debug=True)`, `subprocess.run(... shell=True)`, `algorithms: [... "none"]`), so a slip spread wider than that on one line is missed. The worst line measured, 1 MB of `.run(` repeated, takes about 0.8 s.
 - A symlinked source file inside the project is not scanned, even when it points inside the project; scan the target directly.
@@ -198,12 +215,13 @@ slopcheck/
 ├── names.py       popular lists, Damerau-Levenshtein look-alikes, import-name mix-ups
 ├── lockfiles.py   npm / yarn / pnpm / poetry / uv / Pipenv lockfiles: every installed name and version
 ├── osv.py         OSV.dev batch query: known malware and known vulnerabilities
+├── sbom.py        CycloneDX / SPDX export and import, package URLs
 ├── registry.py    PyPI + npm lookups (threaded, abbreviated npm metadata)
 ├── deps.py        registry facts → findings and severities
 ├── rules.py       secret + code rules, masking, inline ignore
 ├── scanner.py     project walk, .env / .gitignore logic, notebooks
 └── cli.py         argparse, renderer, exit codes
-tests/             83 offline tests: registries and OSV are stubbed, secrets are assembled at runtime
+tests/             115 offline tests: registries and OSV are stubbed, secrets are assembled at runtime
 ```
 
 ```bash
